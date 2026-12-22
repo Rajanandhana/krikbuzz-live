@@ -29,6 +29,7 @@ id_ed25519*
 
 # Service accounts and credential files
 firebase-applet-config.json
+!firebase-applet-config.example.json
 *service-account*.json
 *serviceAccount*.json
 *-firebase-adminsdk-*.json

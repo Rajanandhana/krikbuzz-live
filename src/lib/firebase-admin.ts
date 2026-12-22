@@ -15,13 +15,36 @@ interface LocalFirebaseConfig {
 const DEFAULT_PROJECT_ID = 'magnetic-karst-16t0w';
 const DEFAULT_AUTH_DOMAIN = 'magnetic-karst-16t0w.firebaseapp.com';
 
+const isPlaceholderValue = (val: string | undefined): boolean => {
+  if (!val) return true;
+  const trimmed = val.trim().toLowerCase();
+  return (
+    !trimmed ||
+    trimmed.startsWith('your_') ||
+    trimmed.includes('your_project_id') ||
+    trimmed.includes('_here')
+  );
+};
+
 // Read optional untracked local config file when running in AI Studio preview.
 // In production (e.g., Render), supply FIREBASE_* environment variables instead.
 function loadLocalFirebaseConfig(): LocalFirebaseConfig {
   const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
   if (!fs.existsSync(configPath)) return {};
   try {
-    return JSON.parse(fs.readFileSync(configPath, 'utf8')) as LocalFirebaseConfig;
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as LocalFirebaseConfig;
+    return {
+      projectId: isPlaceholderValue(parsed.projectId) ? undefined : parsed.projectId?.trim(),
+      authDomain: isPlaceholderValue(parsed.authDomain) ? undefined : parsed.authDomain?.trim(),
+      apiKey: isPlaceholderValue(parsed.apiKey) ? undefined : parsed.apiKey?.trim(),
+      appId: isPlaceholderValue(parsed.appId) ? undefined : parsed.appId?.trim(),
+      storageBucket: isPlaceholderValue(parsed.storageBucket)
+        ? undefined
+        : parsed.storageBucket?.trim(),
+      messagingSenderId: isPlaceholderValue(parsed.messagingSenderId)
+        ? undefined
+        : parsed.messagingSenderId?.trim(),
+    };
   } catch (err) {
     console.warn('[firebase-admin] Unable to parse local firebase-applet-config.json:', err);
     return {};
