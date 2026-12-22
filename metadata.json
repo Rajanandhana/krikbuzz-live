@@ -1,0 +1,6 @@
+{
+  "name": "Krikbuzz Live",
+  "description": "Every Ball. Every Moment. Every Insight. A real-time cricket match centre powered by PostgreSQL, WebSocket reconnect replay, and grounded Gemini AI.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

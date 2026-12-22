@@ -1,0 +1,51 @@
+# Dependencies and build output
+node_modules/
+build/
+dist/
+coverage/
+
+# OS and logs
+.DS_Store
+*.log
+
+# Environment files (keep placeholder template tracked)
+.env
+.env.local
+.env.development.local
+.env.production.local
+.env.*.local
+.env.*
+!.env.example
+
+# Private keys, certificates, and keystores
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+
+# Service accounts and credential files
+firebase-applet-config.json
+*service-account*.json
+*serviceAccount*.json
+*-firebase-adminsdk-*.json
+google-services.json
+GoogleService-Info.plist
+credentials*.json
+client_secret*.json
+*.secret
+*.secrets
+
+# Local secret and credential folders
+secrets/
+.secrets/
+credentials/
+.credentials/
+certs/
+
+# Internal workspace artifacts and uploaded prompt attachments
+.aistudio/
+public/assets/aistudio/

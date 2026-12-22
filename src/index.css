@@ -1,0 +1,115 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-navy-deep: #071426;
+  --color-navy-card: #0D1B2A;
+  --color-navy-elevated: #122438;
+  --color-lime-volt: #B7F34A;
+  --color-teal-pitch: #16C7B7;
+  --color-orange-flare: #FF9F43;
+  --color-live-red: #FF4757;
+  --color-ink: #F7FAFC;
+  --color-muted: #A9B7C7;
+
+  --font-display: "Barlow Condensed", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    background-color: #071426;
+    color: #F7FAFC;
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #071426;
+    background-image:
+      radial-gradient(ellipse 70% 40% at 15% 0%, rgba(22, 199, 183, 0.08), transparent 60%),
+      radial-gradient(ellipse 55% 35% at 88% 4%, rgba(183, 243, 74, 0.06), transparent 60%);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #B7F34A;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-data {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-surface {
+  background-color: rgba(13, 27, 42, 0.88);
+  border: 1px solid rgba(169, 183, 199, 0.14);
+}
+
+.kb-surface-hover:hover {
+  border-color: rgba(183, 243, 74, 0.35);
+}
+
+.kb-glass {
+  background-color: rgba(7, 20, 38, 0.86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+@keyframes kb-ball-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-ball-in {
+  animation: kb-ball-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Clean custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(7, 20, 38, 0.6);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(169, 183, 199, 0.25);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(183, 243, 74, 0.45);
+}
