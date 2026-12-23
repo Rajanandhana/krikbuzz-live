@@ -5,7 +5,7 @@
 A mobile-first, real-time cricket match centre with live scores, over predictions, fan chat and AI that answers from stored match data.
 
 **Repository:** https://github.com/Rajanandhana/krikbuzz-live  
-**Live demo:** `<your live link>` · **Demo match ID:** `demo`
+
 
 ---
 
