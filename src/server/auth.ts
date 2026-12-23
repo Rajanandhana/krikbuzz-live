@@ -224,18 +224,33 @@ export async function authenticateToken(token: string): Promise<PublicUser | nul
   }
 
   // 2) Firebase ID token (from Google Sign-In)
+  let decoded;
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    if (!decoded.uid || !decoded.email) return null;
-    return await syncFirebaseUser({
-      uid: decoded.uid,
-      email: decoded.email,
-      name: decoded.name,
-      picture: decoded.picture,
+    decoded = await adminAuth.verifyIdToken(token);
+  } catch (error: unknown) {
+    const fbErr = error as { code?: string; message?: string };
+    // Log error code/message only — never log the raw token string.
+    console.warn('Firebase ID token verification failed:', {
+      code: fbErr?.code || 'unknown',
+      message: fbErr?.message || 'Verification failed',
+      expectedProjectId: adminAuth.app.options.projectId,
     });
-  } catch {
     return null;
   }
+
+  if (!decoded.uid || !decoded.email) {
+    console.warn('Firebase ID token missing uid or email claim.');
+    return null;
+  }
+
+  // Keep DB sync outside the token-verification catch so PostgreSQL errors surface as 500
+  // instead of being misreported as 401 "Invalid Firebase ID token.".
+  return await syncFirebaseUser({
+    uid: decoded.uid,
+    email: decoded.email,
+    name: decoded.name,
+    picture: decoded.picture,
+  });
 }
 
 export const requireAuth = async (

@@ -211,8 +211,12 @@ async function createServer() {
       const publicUser = toPublicUser(inserted[0]);
       const token = signAppToken({ id: publicUser.id, email: publicUser.email });
       res.status(201).json({ token, user: publicUser });
-    } catch (error) {
-      console.error('Signup error:', error);
+    } catch (error: unknown) {
+      const pgErr = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+      console.error('Signup error:', {
+        code: pgErr?.code || pgErr?.cause?.code,
+        message: pgErr?.message || pgErr?.cause?.message || 'Unknown database error',
+      });
       res.status(500).json({ error: 'Unable to create account. Please try again.' });
     }
   });
@@ -245,8 +249,12 @@ async function createServer() {
       const publicUser = toPublicUser(rows[0]);
       const token = signAppToken({ id: publicUser.id, email: publicUser.email });
       res.json({ token, user: publicUser });
-    } catch (error) {
-      console.error('Login error:', error);
+    } catch (error: unknown) {
+      const pgErr = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+      console.error('Login error:', {
+        code: pgErr?.code || pgErr?.cause?.code,
+        message: pgErr?.message || pgErr?.cause?.message || 'Unknown database error',
+      });
       res.status(500).json({ error: 'Unable to sign in right now.' });
     }
   });
@@ -265,8 +273,12 @@ async function createServer() {
         return;
       }
       res.json({ user });
-    } catch (error) {
-      console.error('Firebase sync error:', error);
+    } catch (error: unknown) {
+      const pgErr = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+      console.error('Firebase sync error:', {
+        code: pgErr?.code || pgErr?.cause?.code,
+        message: pgErr?.message || pgErr?.cause?.message || 'Unknown database error',
+      });
       res.status(500).json({ error: 'Unable to sync Google account.' });
     }
   });

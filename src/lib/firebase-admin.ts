@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { initializeApp, getApps, getApp, cert, type ServiceAccount } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 
 interface LocalFirebaseConfig {
@@ -94,10 +94,40 @@ export const resolvedFirebaseConfig = {
     '',
 };
 
-const adminApp = getApps().length
-  ? getApp()
-  : initializeApp({
-      projectId: resolvedFirebaseConfig.projectId,
-    });
+function createAdminApp() {
+  if (getApps().length) return getApp();
+
+  const serviceAccountRaw = process.env['FIREBASE_SERVICE_ACCOUNT_JSON']?.trim();
+  if (serviceAccountRaw) {
+    try {
+      const serviceAccount = JSON.parse(serviceAccountRaw) as ServiceAccount & {
+        project_id?: string;
+      };
+      if (
+        serviceAccount.project_id &&
+        serviceAccount.project_id !== resolvedFirebaseConfig.projectId
+      ) {
+        console.warn(
+          `[firebase-admin] Service account project (${serviceAccount.project_id}) differs from FIREBASE_PROJECT_ID (${resolvedFirebaseConfig.projectId}).`,
+        );
+      }
+      return initializeApp({
+        credential: cert(serviceAccount),
+        projectId: resolvedFirebaseConfig.projectId,
+      });
+    } catch (err) {
+      console.warn(
+        '[firebase-admin] Failed to parse FIREBASE_SERVICE_ACCOUNT_JSON; falling back to projectId-only token verification:',
+        err instanceof Error ? err.message : 'invalid JSON',
+      );
+    }
+  }
+
+  return initializeApp({
+    projectId: resolvedFirebaseConfig.projectId,
+  });
+}
+
+const adminApp = createAdminApp();
 
 export const adminAuth = getAuth(adminApp);

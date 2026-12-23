@@ -1,24 +1,64 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
+import { Pool, type PoolConfig } from 'pg';
 import * as schema from './schema.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
 }
 
+function buildPoolConfig(): PoolConfig {
+  const databaseUrl = process.env['DATABASE_URL']?.trim();
+
+  if (databaseUrl) {
+    let parsed: URL;
+    try {
+      parsed = new URL(databaseUrl);
+    } catch {
+      throw new Error('DATABASE_URL is not a valid PostgreSQL connection URL.');
+    }
+
+    const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();
+    const isLocalHost =
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '::1';
+
+    const shouldUseSsl =
+      process.env['SQL_SSL'] === 'true' ||
+      (sslMode !== 'disable' && (!isLocalHost || sslMode === 'require' || sslMode === 'verify-full'));
+
+    // Let the explicit `ssl` option govern TLS so pg-connection-string does not override it.
+    if (shouldUseSsl && parsed.searchParams.has('sslmode')) {
+      parsed.searchParams.delete('sslmode');
+    }
+
+    return {
+      connectionString: parsed.toString(),
+      ssl: shouldUseSsl ? { rejectUnauthorized: true } : false,
+      max: 10,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 15000,
+    };
+  }
+
+  return {
+    host: process.env['SQL_HOST'],
+    user: process.env['SQL_USER'],
+    password: process.env['SQL_PASSWORD'],
+    database: process.env['SQL_DB_NAME'],
+    ssl: process.env['SQL_SSL'] === 'true' ? { rejectUnauthorized: true } : false,
+    max: 12,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 15000,
+  };
+}
+
 export const createPool = () => {
   if (!global._postgresPool) {
-    global._postgresPool = new Pool({
-      host: process.env['SQL_HOST'],
-      user: process.env['SQL_USER'],
-      password: process.env['SQL_PASSWORD'],
-      database: process.env['SQL_DB_NAME'],
-      max: 12,
-      connectionTimeoutMillis: 15000,
-    });
+    global._postgresPool = new Pool(buildPoolConfig());
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+      console.error('Unexpected error on idle SQL pool client:', err.message);
     });
   }
   return global._postgresPool;
