@@ -1,67 +1,122 @@
-# Krikbuzz Live
+# 🏏 Krikbuzz Live
 
-> **Every Ball. Every Moment. Every Insight.**
+**Every Ball. Every Moment. Every Insight.**
 
-A real-time, mobile-first AI cricket match centre backed by **Cloud SQL for PostgreSQL**, **Drizzle ORM**, **WebSocket zero-loss reconnect replay**, **Firebase Auth (Google Sign-In) + Email/Password JWT auth**, and **grounded Gemini AI** (`gemini-helium` via the `@google/genai` Interactions API).
+A mobile-first, real-time cricket match centre with live scores, over predictions, fan chat and AI that answers from stored match data.
 
-**Repository**: https://github.com/Rajanandhana/krikbuzz-live
+**Repository:** https://github.com/Rajanandhana/krikbuzz-live  
+**Live demo:** `<your live link>` · **Demo match ID:** `demo`
 
-## Key Features
+---
 
-- **Always-Live Permanent Demo Match (`demo`)**: Emits structured deliveries every 3 seconds with monotonic `seq`, strike rotation, bowler rotation, extras (`wide`, `no-ball`, `bye`, `leg-bye`), and wickets.
-- **Accurate Cricket Scoring Engine**: Wides and no-balls never increment the legal-ball count. Run rate, required run rate, partnerships, over totals, batting strike rates, and bowling economies are computed purely from structured ball rows.
-- **Zero-Loss WebSocket Reconnect Replay (`/ws?matchId=<id>&since=<seq>`)**: Registers connecting sockets in a `replaying` buffer phase before querying PostgreSQL, replays missed balls strictly in ascending `seq` order, drains buffered live frames deduplicated by `seq`, and transitions atomically to live fan-out.
-- **Over Predictions & Live Leaderboard**: One prediction per fan per over (`0-5`, `6-10`, `11+`), locked immediately once an over starts, automatically scored (10 exact / 3 adjacent / 0 miss) inside a DB transaction with `prediction_scores.prediction_id` uniqueness to prevent double awarding.
-- **Moderated Real-Time Fan Chat**: Server-side sliding-window rate limiter (**5 messages / 10s → HTTP 429**) and AI safety moderation (**blocked → HTTP 422**) before broadcasting over WebSockets.
-- **Grounded AI ("Ask the Match") + Async Commentary**: Commentary runs asynchronously after WebSocket score fan-out so the live feed never waits on the LLM. Ask the Match computes exact statistics server-side and passes only a structured JSON snapshot to Gemini, refusing unsupported queries.
-- **Bonus Features**: Offline PWA scorecard (`manifest.json`, `sw.js`, PNG icons, install prompt), Web Speech API voice input for Ask the Match, opt-in browser wicket push notifications, and 3-highlight AI innings summaries.
+## Features
+
+| Feature | What it does |
+|---|---|
+| Live match | A simulator bowls a new ball every 3 seconds in an always-on demo match |
+| Accurate scoring | Runs, wickets, overs and run rate come from stored balls; wides and no-balls are not legal balls |
+| Reconnect replay | A returning fan receives missed balls in order, then live ones, without duplicates |
+| Predictions | Pick 0-5, 6-10 or 11+ runs per over: 10 points for exact, 3 for adjacent |
+| Fan chat | Limited to 5 messages per 10 seconds, with abuse moderation |
+| AI commentary | Generated after each ball is broadcast, so the score never waits for AI |
+| Ask the Match | Answers from server-computed statistics and refuses what the data cannot answer |
+| Admin controls | Simulator actions are restricted to the admin role on the server |
+
+**Extras:** installable offline scorecard (PWA), voice questions, wicket notifications while the app is open, and AI innings summaries.
 
 ## Tech Stack
 
-- **Frontend**: React 19, Vite, Tailwind CSS v4, Lucide icons, SVG Manhattan & Worm charts
-- **Backend**: Node.js, Express, `ws` WebSocket server, TypeScript (`tsx`)
-- **Database**: PostgreSQL (Cloud SQL) + Drizzle ORM
-- **Authentication**: Firebase Google Sign-In (`firebase-admin` ID token verification) + `scrypt` hashed email/password JWTs
-- **AI**: `@google/genai` Interactions API (`gemini-helium`)
+- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS 4
+- **Backend:** Node.js, Express, `ws` WebSockets
+- **Database:** Neon PostgreSQL (serverless) with Drizzle ORM
+- **Auth:** Email/password (scrypt + JWT) and Google Sign-In (Firebase)
+- **AI:** Google Gemini via `@google/genai`, with rule-based fallbacks
 
-## Environment Variables
+## How It Works
 
-See `.env.example`:
-- `GEMINI_API_KEY` — server-side Gemini API key
-- `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` — Cloud SQL structured connection parameters
-- `ADMIN_EMAIL` — optional initial admin email promoted on signup / Firebase sync
-- `JWT_SECRET` — optional HS256 secret (falls back to ephemeral `crypto.randomBytes(32)` in dev)
-- `FIREBASE_PROJECT_ID`, `FIREBASE_AUTH_DOMAIN` — optional explicit overrides for external deployments (never set `authDomain` to your hosting/Render hostname)
+```text
+React client ── REST ──────┐
+             ── WebSocket ─┤
+                           ▼
+                 Express + WebSocket hub ──► Gemini
+                   ▲               │
+          Ball simulator           ▼
+                           Neon PostgreSQL
+```
 
-## Exact API Contract
+On reconnect, the server buffers new balls while it replays missed ones from the database, then sends the buffer with duplicates removed. See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model and trade-offs.
 
-- `GET /api/health` → `{ "status": "ok" }`
-- `GET /api/firebase-config` → `{ "configured": true, "config": { "projectId": "...", "authDomain": "..." } }`
-- `POST /api/auth/signup` → `{ token, user }`
-- `POST /api/auth/login` → `{ token, user }`
-- `GET /api/matches` → `{ matches: [...] }` (always includes `id: "demo"`)
-- `GET /api/matches/:id/balls?since=<seq>` → `{ balls: [...] }`
-- `WS /ws?matchId=<id>&since=<seq>` → `{ type: "ball", seq, ball, ... }`
-- `POST /api/matches/:id/predictions` (Bearer auth) → `{ innings, over, bucket }`
-- `GET /api/matches/:id/leaderboard` → `{ leaderboard: [...] }`
-- `POST /api/matches/:id/chat` (Bearer auth) → `{ text }` (`429` rate limit, `422` blocked)
-- `POST /api/matches/:id/ask` → `{ question }` → `{ answer, refused, engine }`
-- `POST /api/matches/:id/simulate` (Admin only; fans receive `403`)
+## Getting Started
 
-## Authentication & External Deployment Note
+You need Node.js 22+, a [Neon](https://neon.tech) database and a Gemini API key.
 
-Both server (`src/lib/firebase-admin.ts`) and client (`src/lib/firebase.ts`) load Firebase configuration at runtime from `FIREBASE_*` environment variables via `GET /api/firebase-config` (falling back locally to gitignored `firebase-applet-config.json` in AI Studio preview) and **never override `authDomain` with `window.location.hostname` or request hostnames**.
-
-When deploying externally (e.g. Render) with the confirmed Firebase project `magnetic-karst-16t0w`:
-1. Set `FIREBASE_PROJECT_ID=magnetic-karst-16t0w` and `FIREBASE_AUTH_DOMAIN=magnetic-karst-16t0w.firebaseapp.com`.
-2. Add your production hostname (and `localhost` if testing locally) to **Firebase Console → Authentication → Settings → Authorized domains**.
-3. Ensure Google Cloud Console OAuth authorized redirect URI is `https://magnetic-karst-16t0w.firebaseapp.com/__/auth/handler`.
-
-## Development
+**1. Clone and install**
 
 ```bash
+git clone https://github.com/Rajanandhana/krikbuzz-live.git
+cd krikbuzz-live
 npm install
-npm run dev     # Express + Vite + WebSocket on port 3000
-npm run build   # Production frontend bundle
-npm run lint    # TypeScript type-check (tsc --noEmit)
 ```
+
+**2. Create the database.** Create a project in Neon and copy its connection strings.
+
+**3. Configure the environment.** Run `cp .env.example .env`, then fill in:
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Neon connection string (pooled) |
+| `DATABASE_URL_UNPOOLED` | Neon direct connection string, for schema changes (optional) |
+| `GEMINI_API_KEY` | AI commentary, moderation and Q&A |
+| `JWT_SECRET` | Signs login tokens (`openssl rand -hex 32`) |
+| `ADMIN_EMAIL` | This account gets the admin role |
+| `FIREBASE_*` | Google Sign-In settings |
+
+**4. Run the app**
+
+```bash
+npm run dev   # http://localhost:3000
+```
+
+The server creates missing tables when it starts. Use `npm run db:push` after changing the schema.
+
+**Other commands:** `npm run lint` (type check), `npm run build` (frontend bundle), `npm start` (run server).
+
+## Deployment (Render + Neon)
+
+1. Create a Web Service on Render from this repository.
+2. Set the build command to `npm install && npm run build` and the start command to `npm start`.
+3. Add the environment variables above, plus `NODE_ENV=production` and `APP_URL` (your Render URL).
+4. In Firebase Console, add your Render hostname under Authentication → Settings → Authorized domains. Keep `FIREBASE_AUTH_DOMAIN` as your `firebaseapp.com` domain.
+5. Open `/api/health` and confirm it returns `{ "status": "ok" }`.
+
+## Test Logins
+
+| Role | Email | Password |
+|---|---|---|
+| Fan | `<fan email>` | `<fan password>` |
+| Admin | `<admin email>` | `<admin password>` |
+
+## API
+
+| Method | Endpoint | Access |
+|---|---|---|
+| GET | `/api/health` | Public |
+| POST | `/api/auth/signup`, `/api/auth/login` | Public |
+| GET | `/api/matches` | Public |
+| GET | `/api/matches/:id/balls?since=<seq>` | Public |
+| WS | `/ws?matchId=<id>&since=<seq>` | Public |
+| POST | `/api/matches/:id/predictions` | Bearer token |
+| GET | `/api/matches/:id/leaderboard` | Public |
+| POST | `/api/matches/:id/chat` | Bearer token |
+| POST | `/api/matches/:id/ask` | Public |
+| POST | `/api/matches/:id/simulate` | Admin only |
+
+## Status and Next Steps
+
+- Core features above are implemented.
+- Not yet added: automated tests, Redis scaling across instances, and Web Push for closed apps.
+- Next: require a login for Ask the Match and load test with 50 concurrent clients.
+
+## AI Usage
+
+AI tools were used to assist with scaffolding and development. Gemini powers the in-app AI features.
