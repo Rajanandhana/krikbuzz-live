@@ -6,6 +6,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import * as dotenv from 'dotenv';
 import { db } from './src/db/index.ts';
+import { describeDbError, ensureSchema } from './src/db/bootstrap.ts';
 import {
   balls,
   chatMessages,
@@ -185,6 +186,7 @@ async function createServer() {
     const { password, name } = parsed.data;
 
     try {
+      await ensureSchema();
       const existing = await db
         .select({ id: users.id })
         .from(users)
@@ -212,12 +214,9 @@ async function createServer() {
       const token = signAppToken({ id: publicUser.id, email: publicUser.email });
       res.status(201).json({ token, user: publicUser });
     } catch (error: unknown) {
-      const pgErr = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
-      console.error('Signup error:', {
-        code: pgErr?.code || pgErr?.cause?.code,
-        message: pgErr?.message || pgErr?.cause?.message || 'Unknown database error',
-      });
-      res.status(500).json({ error: 'Unable to create account. Please try again.' });
+      const safe = describeDbError(error, 'Unable to create account. Please try again.');
+      console.error('Signup error:', { code: safe.code, message: safe.logMessage });
+      res.status(safe.status).json({ error: safe.userMessage });
     }
   });
 
@@ -235,6 +234,7 @@ async function createServer() {
 
     const email = parsed.data.email.toLowerCase().trim();
     try {
+      await ensureSchema();
       const rows = await db
         .select()
         .from(users)
@@ -250,12 +250,9 @@ async function createServer() {
       const token = signAppToken({ id: publicUser.id, email: publicUser.email });
       res.json({ token, user: publicUser });
     } catch (error: unknown) {
-      const pgErr = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
-      console.error('Login error:', {
-        code: pgErr?.code || pgErr?.cause?.code,
-        message: pgErr?.message || pgErr?.cause?.message || 'Unknown database error',
-      });
-      res.status(500).json({ error: 'Unable to sign in right now.' });
+      const safe = describeDbError(error, 'Unable to sign in right now.');
+      console.error('Login error:', { code: safe.code, message: safe.logMessage });
+      res.status(safe.status).json({ error: safe.userMessage });
     }
   });
 
@@ -274,12 +271,9 @@ async function createServer() {
       }
       res.json({ user });
     } catch (error: unknown) {
-      const pgErr = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
-      console.error('Firebase sync error:', {
-        code: pgErr?.code || pgErr?.cause?.code,
-        message: pgErr?.message || pgErr?.cause?.message || 'Unknown database error',
-      });
-      res.status(500).json({ error: 'Unable to sync Google account.' });
+      const safe = describeDbError(error, 'Unable to sync Google account.');
+      console.error('Firebase sync error:', { code: safe.code, message: safe.logMessage });
+      res.status(safe.status).json({ error: safe.userMessage });
     }
   });
 
@@ -845,8 +839,18 @@ async function createServer() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Krikbuzz Live server running on http://0.0.0.0:${PORT}`);
-    // Start permanent always-live demo match simulator after server listens.
-    startDemoSimulator();
+    // Ensure required PostgreSQL tables exist (non-destructive CREATE TABLE IF NOT EXISTS)
+    // before starting the always-live demo simulator.
+    ensureSchema()
+      .then(() => {
+        console.log('[db] Schema verified and ready.');
+        startDemoSimulator();
+      })
+      .catch((err) => {
+        const safe = describeDbError(err, 'Database initialization failed.');
+        console.error('[db] Startup schema error:', { code: safe.code, message: safe.logMessage });
+        startDemoSimulator();
+      });
   });
 
   const shutdown = () => {

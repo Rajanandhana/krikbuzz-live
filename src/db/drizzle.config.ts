@@ -24,10 +24,18 @@ function buildDbCredentials() {
 
     const shouldUseSsl =
       process.env['SQL_SSL'] === 'true' ||
-      (sslMode !== 'disable' && (!isLocalHost || sslMode === 'require' || sslMode === 'verify-full'));
+      (sslMode !== 'disable' &&
+        (!isLocalHost || sslMode === 'require' || sslMode === 'verify-full'));
+
+    if (shouldUseSsl && parsed.searchParams.has('sslmode')) {
+      parsed.searchParams.delete('sslmode');
+    }
+    if (parsed.searchParams.has('channel_binding')) {
+      parsed.searchParams.delete('channel_binding');
+    }
 
     return {
-      url: migrationUrl,
+      url: parsed.toString(),
       ssl: shouldUseSsl ? { rejectUnauthorized: true } : false,
     };
   }

@@ -6,6 +6,10 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
+export function hasDatabaseConfig(): boolean {
+  return Boolean(process.env['DATABASE_URL']?.trim() || process.env['SQL_HOST']?.trim());
+}
+
 function buildPoolConfig(): PoolConfig {
   const databaseUrl = process.env['DATABASE_URL']?.trim();
 
@@ -25,11 +29,15 @@ function buildPoolConfig(): PoolConfig {
 
     const shouldUseSsl =
       process.env['SQL_SSL'] === 'true' ||
-      (sslMode !== 'disable' && (!isLocalHost || sslMode === 'require' || sslMode === 'verify-full'));
+      (sslMode !== 'disable' &&
+        (!isLocalHost || sslMode === 'require' || sslMode === 'verify-full'));
 
-    // Let the explicit `ssl` option govern TLS so pg-connection-string does not override it.
+    // Strip sslmode and channel_binding so explicit Node TLS options work reliably on Neon + pg v8.
     if (shouldUseSsl && parsed.searchParams.has('sslmode')) {
       parsed.searchParams.delete('sslmode');
+    }
+    if (parsed.searchParams.has('channel_binding')) {
+      parsed.searchParams.delete('channel_binding');
     }
 
     return {

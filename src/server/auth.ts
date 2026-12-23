@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
+import { ensureSchema, extractPgCode } from '../db/bootstrap.ts';
 import { users } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 
@@ -137,53 +138,55 @@ export async function syncFirebaseUser(params: {
     cleanEmail.split('@')[0]?.replace(/[._-]/g, ' ') ||
     'Cricket Fan';
 
+  await ensureSchema();
+
+  const existingByUid = await db
+    .select()
+    .from(users)
+    .where(eq(users.uid, params.uid))
+    .limit(1);
+
+  if (existingByUid.length > 0) {
+    const current = existingByUid[0];
+    const nextRole =
+      current.role === 'admin' || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'fan';
+    const updated = await db
+      .update(users)
+      .set({
+        email: cleanEmail,
+        name: current.name || displayName,
+        avatarUrl: params.picture ?? current.avatarUrl,
+        role: nextRole,
+      })
+      .where(eq(users.id, current.id))
+      .returning();
+    return toPublicUser(updated[0]);
+  }
+
+  const existingByEmail = await db
+    .select()
+    .from(users)
+    .where(eq(users.email, cleanEmail))
+    .limit(1);
+
+  if (existingByEmail.length > 0) {
+    const current = existingByEmail[0];
+    const nextRole =
+      current.role === 'admin' || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'fan';
+    const updated = await db
+      .update(users)
+      .set({
+        uid: params.uid,
+        name: current.name || displayName,
+        avatarUrl: params.picture ?? current.avatarUrl,
+        role: nextRole,
+      })
+      .where(eq(users.id, current.id))
+      .returning();
+    return toPublicUser(updated[0]);
+  }
+
   try {
-    const existingByUid = await db
-      .select()
-      .from(users)
-      .where(eq(users.uid, params.uid))
-      .limit(1);
-
-    if (existingByUid.length > 0) {
-      const current = existingByUid[0];
-      const nextRole =
-        current.role === 'admin' || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'fan';
-      const updated = await db
-        .update(users)
-        .set({
-          email: cleanEmail,
-          name: current.name || displayName,
-          avatarUrl: params.picture ?? current.avatarUrl,
-          role: nextRole,
-        })
-        .where(eq(users.id, current.id))
-        .returning();
-      return toPublicUser(updated[0]);
-    }
-
-    const existingByEmail = await db
-      .select()
-      .from(users)
-      .where(eq(users.email, cleanEmail))
-      .limit(1);
-
-    if (existingByEmail.length > 0) {
-      const current = existingByEmail[0];
-      const nextRole =
-        current.role === 'admin' || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'fan';
-      const updated = await db
-        .update(users)
-        .set({
-          uid: params.uid,
-          name: current.name || displayName,
-          avatarUrl: params.picture ?? current.avatarUrl,
-          role: nextRole,
-        })
-        .where(eq(users.id, current.id))
-        .returning();
-      return toPublicUser(updated[0]);
-    }
-
     const inserted = await db
       .insert(users)
       .values({
@@ -197,15 +200,30 @@ export async function syncFirebaseUser(params: {
         target: users.email,
         set: {
           uid: params.uid,
-          avatarUrl: params.picture ?? null,
+          ...(params.picture ? { avatarUrl: params.picture } : {}),
         },
       })
       .returning();
 
     return toPublicUser(inserted[0]);
-  } catch (error) {
-    console.error('Database error syncing Firebase user:', error);
-    throw new Error('Failed to sync user account.', { cause: error });
+  } catch (error: unknown) {
+    // Handle concurrent Google sync race (AuthModal + onAuthStateChanged firing together).
+    if (extractPgCode(error) === '23505') {
+      const retryByUid = await db
+        .select()
+        .from(users)
+        .where(eq(users.uid, params.uid))
+        .limit(1);
+      if (retryByUid.length > 0) return toPublicUser(retryByUid[0]);
+
+      const retryByEmail = await db
+        .select()
+        .from(users)
+        .where(eq(users.email, cleanEmail))
+        .limit(1);
+      if (retryByEmail.length > 0) return toPublicUser(retryByEmail[0]);
+    }
+    throw error;
   }
 }
 
