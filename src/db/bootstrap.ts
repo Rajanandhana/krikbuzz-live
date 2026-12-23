@@ -128,16 +128,82 @@ const SCHEMA_STATEMENTS = [
   `CREATE UNIQUE INDEX IF NOT EXISTS "ai_commentary_match_seq_idx" ON "ai_commentary" ("match_id", "ball_seq")`,
 ];
 
-const REQUIRED_TABLES = [
-  'users',
-  'matches',
-  'innings',
-  'balls',
-  'predictions',
-  'prediction_scores',
-  'chat_messages',
-  'ai_commentary',
-];
+const REQUIRED_COLUMNS: Record<string, Array<{ name: string; ddl: string }>> = {
+  users: [
+    { name: 'uid', ddl: '"uid" text' },
+    { name: 'email', ddl: '"email" text' },
+    { name: 'name', ddl: '"name" text NOT NULL DEFAULT \'\'' },
+    { name: 'password_hash', ddl: '"password_hash" text' },
+    { name: 'role', ddl: '"role" text NOT NULL DEFAULT \'fan\'' },
+    { name: 'avatar_url', ddl: '"avatar_url" text' },
+    { name: 'created_at', ddl: '"created_at" timestamp NOT NULL DEFAULT now()' },
+  ],
+  matches: [
+    { name: 'title', ddl: '"title" text NOT NULL DEFAULT \'\'' },
+    { name: 'format', ddl: '"format" text NOT NULL DEFAULT \'T20\'' },
+    { name: 'tournament', ddl: '"tournament" text NOT NULL DEFAULT \'Krikbuzz Premier Series\'' },
+    { name: 'venue', ddl: '"venue" text NOT NULL DEFAULT \'\'' },
+    { name: 'team_a', ddl: '"team_a" text NOT NULL DEFAULT \'\'' },
+    { name: 'team_a_short', ddl: '"team_a_short" text NOT NULL DEFAULT \'\'' },
+    { name: 'team_a_color', ddl: '"team_a_color" text NOT NULL DEFAULT \'#16C7B7\'' },
+    { name: 'team_b', ddl: '"team_b" text NOT NULL DEFAULT \'\'' },
+    { name: 'team_b_short', ddl: '"team_b_short" text NOT NULL DEFAULT \'\'' },
+    { name: 'team_b_color', ddl: '"team_b_color" text NOT NULL DEFAULT \'#FF9F43\'' },
+    { name: 'status', ddl: '"status" text NOT NULL DEFAULT \'live\'' },
+    { name: 'current_innings', ddl: '"current_innings" integer NOT NULL DEFAULT 1' },
+    { name: 'overs_limit', ddl: '"overs_limit" integer NOT NULL DEFAULT 20' },
+    { name: 'target', ddl: '"target" integer' },
+    { name: 'toss_summary', ddl: '"toss_summary" text' },
+    { name: 'result_summary', ddl: '"result_summary" text' },
+    { name: 'is_demo', ddl: '"is_demo" boolean NOT NULL DEFAULT false' },
+    { name: 'current_seq', ddl: '"current_seq" integer NOT NULL DEFAULT 0' },
+    { name: 'sim_paused', ddl: '"sim_paused" boolean NOT NULL DEFAULT false' },
+    { name: 'scheduled_at', ddl: '"scheduled_at" timestamp NOT NULL DEFAULT now()' },
+    { name: 'created_at', ddl: '"created_at" timestamp NOT NULL DEFAULT now()' },
+  ],
+  innings: [
+    { name: 'total_runs', ddl: '"total_runs" integer NOT NULL DEFAULT 0' },
+    { name: 'wickets', ddl: '"wickets" integer NOT NULL DEFAULT 0' },
+    { name: 'legal_balls', ddl: '"legal_balls" integer NOT NULL DEFAULT 0' },
+    { name: 'extras', ddl: '"extras" integer NOT NULL DEFAULT 0' },
+    { name: 'status', ddl: '"status" text NOT NULL DEFAULT \'in_progress\'' },
+    { name: 'summary', ddl: '"summary" text' },
+    { name: 'updated_at', ddl: '"updated_at" timestamp NOT NULL DEFAULT now()' },
+  ],
+  balls: [
+    { name: 'non_striker', ddl: '"non_striker" text NOT NULL DEFAULT \'\'' },
+    { name: 'runs_batter', ddl: '"runs_batter" integer NOT NULL DEFAULT 0' },
+    { name: 'runs_extras', ddl: '"runs_extras" integer NOT NULL DEFAULT 0' },
+    { name: 'extra_type', ddl: '"extra_type" text' },
+    { name: 'is_legal', ddl: '"is_legal" boolean NOT NULL DEFAULT true' },
+    { name: 'is_wicket', ddl: '"is_wicket" boolean NOT NULL DEFAULT false' },
+    { name: 'wicket_type', ddl: '"wicket_type" text' },
+    { name: 'player_out', ddl: '"player_out" text' },
+    { name: 'commentary', ddl: '"commentary" text' },
+    { name: 'created_at', ddl: '"created_at" timestamp NOT NULL DEFAULT now()' },
+  ],
+  predictions: [
+    { name: 'actual_runs', ddl: '"actual_runs" integer' },
+    { name: 'points_awarded', ddl: '"points_awarded" integer' },
+    { name: 'status', ddl: '"status" text NOT NULL DEFAULT \'pending\'' },
+    { name: 'created_at', ddl: '"created_at" timestamp NOT NULL DEFAULT now()' },
+  ],
+  prediction_scores: [
+    { name: 'scored_at', ddl: '"scored_at" timestamp NOT NULL DEFAULT now()' },
+  ],
+  chat_messages: [
+    { name: 'user_avatar', ddl: '"user_avatar" text' },
+    { name: 'is_blocked', ddl: '"is_blocked" boolean NOT NULL DEFAULT false' },
+    { name: 'moderation_reason', ddl: '"moderation_reason" text' },
+    { name: 'created_at', ddl: '"created_at" timestamp NOT NULL DEFAULT now()' },
+  ],
+  ai_commentary: [
+    { name: 'source', ddl: '"source" text NOT NULL DEFAULT \'gemini\'' },
+    { name: 'created_at', ddl: '"created_at" timestamp NOT NULL DEFAULT now()' },
+  ],
+};
+
+const REQUIRED_TABLES = Object.keys(REQUIRED_COLUMNS);
 
 export async function ensureSchema(): Promise<void> {
   if (schemaReady) return;
@@ -150,26 +216,70 @@ export async function ensureSchema(): Promise<void> {
       }
       const client = await pool.connect();
       try {
-        // Check existing tables first (read-only) so least-privilege runtime roles
-        // without CREATE privilege on schema `public` never fail with 42501.
-        const existing = await client.query<{ table_name: string }>(
+        // Read-only check first so least-privilege runtime roles without CREATE/ALTER
+        // privileges on schema `public` never fail with 42501 when schema is already synced.
+        const existingTablesRes = await client.query<{ table_name: string }>(
           `SELECT table_name FROM information_schema.tables
            WHERE table_schema = 'public' AND table_name = ANY($1::text[])`,
           [REQUIRED_TABLES],
         );
-        const present = new Set(existing.rows.map((r) => r.table_name));
-        const allPresent = REQUIRED_TABLES.every((t) => present.has(t));
+        const presentTables = new Set(existingTablesRes.rows.map((r) => r.table_name));
+        const missingTables = REQUIRED_TABLES.filter((t) => !presentTables.has(t));
 
-        if (allPresent) {
+        const existingColsRes = await client.query<{ table_name: string; column_name: string }>(
+          `SELECT table_name, column_name FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = ANY($1::text[])`,
+          [REQUIRED_TABLES],
+        );
+        const colsByTable = new Map<string, Set<string>>();
+        for (const row of existingColsRes.rows) {
+          let set = colsByTable.get(row.table_name);
+          if (!set) {
+            set = new Set<string>();
+            colsByTable.set(row.table_name, set);
+          }
+          set.add(row.column_name);
+        }
+
+        const missingCols: Array<{ table: string; col: { name: string; ddl: string } }> = [];
+        for (const [table, cols] of Object.entries(REQUIRED_COLUMNS)) {
+          if (!presentTables.has(table)) continue;
+          const existing = colsByTable.get(table) ?? new Set<string>();
+          for (const col of cols) {
+            if (!existing.has(col.name)) {
+              missingCols.push({ table, col });
+            }
+          }
+        }
+
+        if (missingTables.length === 0 && missingCols.length === 0) {
           schemaReady = true;
           return;
         }
 
-        // Only run additive CREATE TABLE/INDEX IF NOT EXISTS when tables are actually missing
-        // (e.g., fresh Neon database on Render).
-        for (const stmt of SCHEMA_STATEMENTS) {
-          await client.query(stmt);
+        // Only run strictly additive DDL (never DROP, DELETE, or overwrite existing data).
+        if (missingTables.length > 0) {
+          console.log('[db] Creating missing tables:', missingTables);
+          for (const stmt of SCHEMA_STATEMENTS) {
+            await client.query(stmt);
+          }
         }
+
+        for (const { table, col } of missingCols) {
+          console.log(`[db] Adding missing column ${table}.${col.name}`);
+          await client.query(`ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS ${col.ddl}`);
+          if (table === 'users' && col.name === 'uid') {
+            await client.query(
+              `CREATE UNIQUE INDEX IF NOT EXISTS "users_uid_unique" ON "users" ("uid")`,
+            );
+          }
+          if (table === 'users' && col.name === 'email') {
+            await client.query(
+              `CREATE UNIQUE INDEX IF NOT EXISTS "users_email_unique" ON "users" ("email")`,
+            );
+          }
+        }
+
         schemaReady = true;
       } finally {
         client.release();
@@ -248,10 +358,16 @@ export function describeDbError(error: unknown, fallback: string): SafeDbError {
     };
   }
   if (code === '42703') {
+    const match = rawMessage.match(/column\s+"?([a-zA-Z0-9_.]+)"?(?:\s+of\s+relation\s+"?([a-zA-Z0-9_]+)"?)?\s+does not exist/i);
+    const detail = match
+      ? match[2]
+        ? `${match[2]}.${match[1]}`
+        : match[1]
+      : 'unknown column';
     return {
       status: 500,
       code,
-      userMessage: 'Database column mismatch (42703). Run npm run db:push to sync the schema.',
+      userMessage: `Database column mismatch (42703): missing "${detail}". Run npm run db:push to sync the schema.`,
       logMessage: rawMessage,
     };
   }
