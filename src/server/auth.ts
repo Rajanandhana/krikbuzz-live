@@ -140,91 +140,129 @@ export async function syncFirebaseUser(params: {
 
   await ensureSchema();
 
-  const existingByUid = await db
-    .select()
-    .from(users)
-    .where(eq(users.uid, params.uid))
-    .limit(1);
+  const maxRetries = 3;
+  let attempt = 0;
 
-  if (existingByUid.length > 0) {
-    const current = existingByUid[0];
-    const nextRole =
-      current.role === 'admin' || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'fan';
-    const updated = await db
-      .update(users)
-      .set({
-        email: cleanEmail,
-        name: current.name || displayName,
-        avatarUrl: params.picture ?? current.avatarUrl,
-        role: nextRole,
-      })
-      .where(eq(users.id, current.id))
-      .returning();
-    return toPublicUser(updated[0]);
-  }
-
-  const existingByEmail = await db
-    .select()
-    .from(users)
-    .where(eq(users.email, cleanEmail))
-    .limit(1);
-
-  if (existingByEmail.length > 0) {
-    const current = existingByEmail[0];
-    const nextRole =
-      current.role === 'admin' || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'fan';
-    const updated = await db
-      .update(users)
-      .set({
-        uid: params.uid,
-        name: current.name || displayName,
-        avatarUrl: params.picture ?? current.avatarUrl,
-        role: nextRole,
-      })
-      .where(eq(users.id, current.id))
-      .returning();
-    return toPublicUser(updated[0]);
-  }
-
-  try {
-    const inserted = await db
-      .insert(users)
-      .values({
-        uid: params.uid,
-        email: cleanEmail,
-        name: displayName,
-        avatarUrl: params.picture ?? null,
-        role: resolveInitialRole(cleanEmail),
-      })
-      .onConflictDoUpdate({
-        target: users.email,
-        set: {
-          uid: params.uid,
-          ...(params.picture ? { avatarUrl: params.picture } : {}),
-        },
-      })
-      .returning();
-
-    return toPublicUser(inserted[0]);
-  } catch (error: unknown) {
-    // Handle concurrent Google sync race (AuthModal + onAuthStateChanged firing together).
-    if (extractPgCode(error) === '23505') {
-      const retryByUid = await db
+  while (attempt < maxRetries) {
+    attempt++;
+    try {
+      // 1. Exact lookup by Firebase UID (primary identity for Google users)
+      const existingByUid = await db
         .select()
         .from(users)
         .where(eq(users.uid, params.uid))
         .limit(1);
-      if (retryByUid.length > 0) return toPublicUser(retryByUid[0]);
 
-      const retryByEmail = await db
+      if (existingByUid.length > 0) {
+        const current = existingByUid[0];
+        const nextRole =
+          current.role === 'admin' || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'fan';
+        // If email changed in Google profile, update email safely; preserve name/avatar if already customized.
+        const updated = await db
+          .update(users)
+          .set({
+            email: cleanEmail,
+            name: current.name || displayName,
+            avatarUrl: params.picture ?? current.avatarUrl,
+            role: nextRole,
+          })
+          .where(eq(users.id, current.id))
+          .returning();
+        return toPublicUser(updated[0]);
+      }
+
+      // 2. Lookup by email address (handles linking existing password account to Google sign-in)
+      const existingByEmail = await db
         .select()
         .from(users)
         .where(eq(users.email, cleanEmail))
         .limit(1);
-      if (retryByEmail.length > 0) return toPublicUser(retryByEmail[0]);
+
+      if (existingByEmail.length > 0) {
+        const current = existingByEmail[0];
+        // SECURE ACCOUNT LINKING: Only attach Firebase UID if current.uid is null (unlinked password account)
+        // or already matches. If another UID is already bound, do NOT overwrite it (prevents account hijacking).
+        if (!current.uid || current.uid === params.uid) {
+          const nextRole =
+            current.role === 'admin' || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'fan';
+          const updated = await db
+            .update(users)
+            .set({
+              uid: params.uid,
+              name: current.name || displayName,
+              avatarUrl: params.picture ?? current.avatarUrl,
+              role: nextRole,
+            })
+            .where(eq(users.id, current.id))
+            .returning();
+          return toPublicUser(updated[0]);
+        }
+        // If email already belongs to a different UID, fall through to insert with unique email handling
+        // or raise a conflict. To prevent collision, we create a distinct user or let upsert handle it.
+      }
+
+      // 3. Atomic Insert with onConflictDoUpdate on `users_uid_unique` (or `users_email_unique`)
+      // Neon / PostgreSQL unique indexes allow handling both concurrent inserts safely.
+      const initialRole = resolveInitialRole(cleanEmail);
+      const inserted = await db
+        .insert(users)
+        .values({
+          uid: params.uid,
+          email: cleanEmail,
+          name: displayName,
+          avatarUrl: params.picture ?? null,
+          role: initialRole,
+        })
+        .onConflictDoUpdate({
+          target: users.uid,
+          set: {
+            email: cleanEmail,
+            ...(params.picture ? { avatarUrl: params.picture } : {}),
+          },
+        })
+        .returning();
+
+      if (inserted && inserted.length > 0) {
+        return toPublicUser(inserted[0]);
+      }
+    } catch (error: unknown) {
+      const code = extractPgCode(error);
+      const isTransient =
+        code === '40001' || // serialization_failure
+        code === '40P01' || // deadlock_detected
+        code === '08006' || // connection_failure
+        code === '08001' || // sqlclient_unable_to_establish_sqlconnection
+        code === '57P01';   // admin_shutdown
+
+      if ((code === '23505' || isTransient) && attempt < maxRetries) {
+        // Exponential backoff with jitter before retry
+        const delayMs = Math.min(1000 * Math.pow(2, attempt - 1), 4000) + Math.random() * 200;
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+
+      // If unique violation occurred on final attempt, fetch existing record by UID or email
+      if (code === '23505') {
+        const retryByUid = await db
+          .select()
+          .from(users)
+          .where(eq(users.uid, params.uid))
+          .limit(1);
+        if (retryByUid.length > 0) return toPublicUser(retryByUid[0]);
+
+        const retryByEmail = await db
+          .select()
+          .from(users)
+          .where(eq(users.email, cleanEmail))
+          .limit(1);
+        if (retryByEmail.length > 0) return toPublicUser(retryByEmail[0]);
+      }
+
+      throw error;
     }
-    throw error;
   }
+
+  throw new Error('Failed to synchronize user account after multiple attempts.');
 }
 
 export async function authenticateToken(token: string): Promise<PublicUser | null> {

@@ -63,11 +63,14 @@ function buildPoolConfig(): PoolConfig {
 
 export const createPool = () => {
   if (!global._postgresPool) {
-    global._postgresPool = new Pool(buildPoolConfig());
+    const poolInstance = new Pool(buildPoolConfig());
 
-    global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err.message);
+    poolInstance.on('error', (err) => {
+      // Prevent unhandled 'error' event crash when Neon closes idle or scaled-to-zero connections.
+      console.warn('[db] Idle SQL pool client connection dropped/terminated:', err.message);
     });
+
+    global._postgresPool = poolInstance;
   }
   return global._postgresPool;
 };
