@@ -290,44 +290,29 @@ export async function ensureSchema(): Promise<void> {
         }
 
         // Only run strictly additive DDL (never DROP, DELETE, or overwrite existing data).
+        // Never swallow 42501 here: if required tables or columns are missing, the schema is unusable.
         if (missingTables.length > 0) {
           console.log('[db] Creating missing tables:', missingTables);
           for (const stmt of SCHEMA_STATEMENTS) {
-            try {
-              await client.query(stmt);
-            } catch (err: unknown) {
-              if (extractPgCode(err) === '42501') {
-                console.warn('[db] Permission denied (42501) to create table. Proceeding.');
-              } else {
-                throw err;
-              }
-            }
+            await client.query(stmt);
           }
         }
 
         for (const { table, col } of missingCols) {
           console.log(`[db] Adding missing column ${table}.${col.name}`);
-          try {
-            await client.query(`ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS ${col.ddl}`);
-            if (table === 'users' && col.name === 'uid') {
-              await client.query(
-                `CREATE UNIQUE INDEX IF NOT EXISTS "users_uid_unique" ON "users" ("uid")`,
-              );
-            }
-            if (table === 'users' && col.name === 'email') {
-              await client.query(
-                `CREATE UNIQUE INDEX IF NOT EXISTS "users_email_unique" ON "users" ("email")`,
-              );
-            }
-            if (table === 'users') {
-              userColumnsCache.add(col.name);
-            }
-          } catch (err: unknown) {
-            if (extractPgCode(err) === '42501') {
-              console.warn(`[db] Permission denied (42501) on table ${table} column ${col.name}. Proceeding.`);
-            } else {
-              throw err;
-            }
+          await client.query(`ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS ${col.ddl}`);
+          if (table === 'users' && col.name === 'uid') {
+            await client.query(
+              `CREATE UNIQUE INDEX IF NOT EXISTS "users_uid_unique" ON "users" ("uid")`,
+            );
+          }
+          if (table === 'users' && col.name === 'email') {
+            await client.query(
+              `CREATE UNIQUE INDEX IF NOT EXISTS "users_email_unique" ON "users" ("email")`,
+            );
+          }
+          if (table === 'users') {
+            userColumnsCache.add(col.name);
           }
         }
 

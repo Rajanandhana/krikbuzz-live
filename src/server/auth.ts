@@ -212,6 +212,7 @@ export function resolveInitialRole(email: string): 'admin' | 'fan' {
 export async function syncFirebaseUser(params: {
   uid: string;
   email: string;
+  emailVerified?: boolean;
   name?: string | null;
   picture?: string | null;
 }): Promise<PublicUser> {
@@ -279,6 +280,12 @@ export async function syncFirebaseUser(params: {
         if (current.uid && current.uid !== params.uid) {
           throw new AccountConflictError(
             'An account with this email is already linked to a different Google account.',
+          );
+        }
+        // SECURITY: Require verified email from Firebase before linking an existing password account.
+        if (!current.uid && params.emailVerified !== true) {
+          throw new AccountConflictError(
+            'Verify your email address with Google before linking this existing account.',
           );
         }
 
@@ -378,6 +385,11 @@ export async function syncFirebaseUser(params: {
               'An account with this email is already linked to a different Google account.',
             );
           }
+          if (!retryByEmail[0].uid) {
+            throw new AccountConflictError(
+              'An account with this email already exists. Sign in with your password or retry Google linking.',
+            );
+          }
           return toPublicUser(retryByEmail[0]);
         }
       }
@@ -428,6 +440,7 @@ export async function authenticateToken(token: string): Promise<PublicUser | nul
   return await syncFirebaseUser({
     uid: decoded.uid,
     email: decoded.email,
+    emailVerified: decoded.email_verified === true,
     name: decoded.name,
     picture: decoded.picture,
   });
