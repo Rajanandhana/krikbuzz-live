@@ -1,10 +1,26 @@
 import { initFirebaseAuth } from './firebase.ts';
 
-// Custom email/password JWT stays strictly in JS memory (never written to localStorage/sessionStorage).
-let memoryToken: string | null = null;
+const TOKEN_KEY = 'krikbuzz_auth_token';
+
+let memoryToken: string | null = (() => {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+})();
 
 export function setSessionToken(token: string | null): void {
   memoryToken = token;
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
 }
 
 export function getMemoryToken(): string | null {

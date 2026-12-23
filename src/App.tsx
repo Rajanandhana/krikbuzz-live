@@ -12,7 +12,7 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { subscribeToAuthState, firebaseLogOut, handleRedirectResult } from './lib/firebase.ts';
-import { apiFetch, getMemoryToken, setSessionToken } from './lib/api.ts';
+import { apiFetch, getMemoryToken, setSessionToken, getActiveBearerToken } from './lib/api.ts';
 import { useMatchSocket, type ChatMessageItem, type LeaderboardRow } from './hooks/useMatchSocket.ts';
 import { ballBadgeLabel, type BallRecord } from './shared/cricket.ts';
 import { MediaImage } from './components/MediaImage.tsx';
@@ -83,26 +83,40 @@ export default function App() {
     }, 4200);
   }, []);
 
-  // Pre-warm Firebase config and restore Google Sign-In redirect / auth state safely
+  // Robust session restoration on mount (redirect result, stored JWT, or Firebase auth state)
   useEffect(() => {
-    void handleRedirectResult().then(async (fbUser) => {
-      if (fbUser) {
-        try {
-          const token = await fbUser.getIdToken();
+    let active = true;
+    async function restoreSession() {
+      try {
+        const redirectUser = await handleRedirectResult();
+        if (redirectUser) {
+          const token = await redirectUser.getIdToken();
           setSessionToken(null);
           const res = await apiFetch<{ user: AuthUser }>('/api/auth/firebase-sync', {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}` },
           });
-          setUser(res.user);
-          pushToast('success', `Welcome, ${res.user.name}.`);
-        } catch {
-          // Sync failed
+          if (active) {
+            setUser(res.user);
+            pushToast('success', `Welcome, ${res.user.name}.`);
+          }
+          return;
         }
-      }
-    });
 
-    return subscribeToAuthState(async (fbUser) => {
+        const token = await getActiveBearerToken();
+        if (token) {
+          const res = await apiFetch<{ user: AuthUser }>('/api/auth/me', { requireAuth: true });
+          if (active && res.user) {
+            setUser(res.user);
+          }
+        }
+      } catch {
+        setSessionToken(null);
+      }
+    }
+    void restoreSession();
+
+    const unsubscribe = subscribeToAuthState(async (fbUser) => {
       if (fbUser && !getMemoryToken()) {
         try {
           const token = await fbUser.getIdToken();
@@ -110,12 +124,19 @@ export default function App() {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}` },
           });
-          setUser(res.user);
+          if (active) {
+            setUser(res.user);
+          }
         } catch {
           // User stays signed out if token cannot verify
         }
       }
     });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [pushToast]);
 
   const loadMatches = useCallback(async () => {
