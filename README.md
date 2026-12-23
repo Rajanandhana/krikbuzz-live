@@ -4,6 +4,8 @@
 
 A real-time, mobile-first AI cricket match centre backed by **Cloud SQL for PostgreSQL**, **Drizzle ORM**, **WebSocket zero-loss reconnect replay**, **Firebase Auth (Google Sign-In) + Email/Password JWT auth**, and **grounded Gemini AI** (`gemini-helium` via the `@google/genai` Interactions API).
 
+**Repository**: https://github.com/Rajanandhana/krikbuzz-live
+
 ## Key Features
 
 - **Always-Live Permanent Demo Match (`demo`)**: Emits structured deliveries every 3 seconds with monotonic `seq`, strike rotation, bowler rotation, extras (`wide`, `no-ball`, `bye`, `leg-bye`), and wickets.
