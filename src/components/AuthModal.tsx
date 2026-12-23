@@ -50,37 +50,22 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
     setError(null);
     setGoogleBusy(true);
     try {
-      const cred = await signInWithGoogle();
-      const idToken = await cred.user.getIdToken();
-      // Ensure memory JWT is cleared so Firebase ID token drives subsequent requests cleanly.
-      setSessionToken(null);
-      const res = await apiFetch<{ user: AuthUser }>('/api/auth/firebase-sync', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      onAuthenticated(res.user);
-      onClose();
+      await signInWithGoogle();
+      // Browser will redirect to Google and return back to the application.
     } catch (err: unknown) {
+      setGoogleBusy(false);
       const code =
         typeof err === 'object' && err && 'code' in err
           ? String((err as { code: unknown }).code)
           : '';
-      if (code === 'auth/popup-closed-by-user') {
-        setError('Google sign-in window closed before finishing (auth/popup-closed-by-user).');
-      } else if (code === 'auth/popup-blocked') {
-        setError('Popup blocked by browser or preview iframe (auth/popup-blocked). Allow popups or open the app in a new tab.');
-      } else if (code === 'auth/unauthorized-domain') {
+      if (code === 'auth/unauthorized-domain') {
         setError(
           `Domain "${window.location.hostname}" is not authorized in Firebase Console > Authentication > Authorized domains (${code}).`,
         );
-      } else if (code === 'auth/operation-not-supported-in-this-environment') {
-        setError('Google popup sign-in is restricted in this embedded frame. Open the app in a new tab to sign in.');
       } else {
-        const msg = err instanceof Error ? err.message : 'Google sign-in could not be completed.';
+        const msg = err instanceof Error ? err.message : 'Google sign-in redirect could not be started.';
         setError(code ? `${msg} (${code})` : msg);
       }
-    } finally {
-      setGoogleBusy(false);
     }
   };
 

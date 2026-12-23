@@ -11,7 +11,7 @@ import {
   Trophy,
   User as UserIcon,
 } from 'lucide-react';
-import { subscribeToAuthState, firebaseLogOut } from './lib/firebase.ts';
+import { subscribeToAuthState, firebaseLogOut, handleRedirectResult } from './lib/firebase.ts';
 import { apiFetch, getMemoryToken, setSessionToken } from './lib/api.ts';
 import { useMatchSocket, type ChatMessageItem, type LeaderboardRow } from './hooks/useMatchSocket.ts';
 import { ballBadgeLabel, type BallRecord } from './shared/cricket.ts';
@@ -83,8 +83,25 @@ export default function App() {
     }, 4200);
   }, []);
 
-  // Pre-warm Firebase config and restore Google Sign-In state safely on reload
+  // Pre-warm Firebase config and restore Google Sign-In redirect / auth state safely
   useEffect(() => {
+    void handleRedirectResult().then(async (fbUser) => {
+      if (fbUser) {
+        try {
+          const token = await fbUser.getIdToken();
+          setSessionToken(null);
+          const res = await apiFetch<{ user: AuthUser }>('/api/auth/firebase-sync', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          setUser(res.user);
+          pushToast('success', `Welcome, ${res.user.name}.`);
+        } catch {
+          // Sync failed
+        }
+      }
+    });
+
     return subscribeToAuthState(async (fbUser) => {
       if (fbUser && !getMemoryToken()) {
         try {
@@ -99,7 +116,7 @@ export default function App() {
         }
       }
     });
-  }, []);
+  }, [pushToast]);
 
   const loadMatches = useCallback(async () => {
     try {

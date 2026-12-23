@@ -3,7 +3,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signOut,
   type Auth,
   type User,
@@ -84,14 +85,24 @@ export function subscribeToAuthState(callback: (user: User | null) => void): () 
 }
 
 export async function signInWithGoogle() {
-  // Use pre-initialized Auth synchronously when available so browser popup blockers allow the window.
   const authInstance = cachedAuth ?? (await initFirebaseAuth());
   if (!authInstance) {
     throw new Error(
       'Google Sign-In is not configured on the server. Set FIREBASE_API_KEY and Firebase project variables.',
     );
   }
-  return signInWithPopup(authInstance, googleAuthProvider);
+  return signInWithRedirect(authInstance, googleAuthProvider);
+}
+
+export async function handleRedirectResult(): Promise<User | null> {
+  const authInstance = cachedAuth ?? (await initFirebaseAuth());
+  if (!authInstance) return null;
+  try {
+    const res = await getRedirectResult(authInstance);
+    return res ? res.user : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function firebaseLogOut() {

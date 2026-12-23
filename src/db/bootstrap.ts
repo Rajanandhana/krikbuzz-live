@@ -280,6 +280,15 @@ export async function ensureSchema(): Promise<void> {
           }
         }
 
+        // Non-destructively ensure defaults on existing columns to prevent 23502 NOT NULL violations
+        try {
+          await client.query(`ALTER TABLE "users" ALTER COLUMN "name" SET DEFAULT ''`);
+          await client.query(`ALTER TABLE "users" ALTER COLUMN "role" SET DEFAULT 'fan'`);
+          await client.query(`ALTER TABLE "users" ALTER COLUMN "created_at" SET DEFAULT now()`);
+        } catch (e) {
+          console.warn('[db] Note on setting users column defaults:', (e as Error)?.message || e);
+        }
+
         schemaReady = true;
       } finally {
         client.release();
@@ -305,8 +314,27 @@ export function extractPgCode(error: unknown): string {
 }
 
 export function describeDbError(error: unknown, fallback: string): SafeDbError {
-  const err = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+  const err = error as {
+    code?: string;
+    column?: string;
+    table?: string;
+    constraint?: string;
+    detail?: string;
+    message?: string;
+    cause?: {
+      code?: string;
+      column?: string;
+      table?: string;
+      constraint?: string;
+      detail?: string;
+      message?: string;
+    };
+  };
   const code = String(err?.code || err?.cause?.code || 'UNKNOWN');
+  const column = String(err?.column || err?.cause?.column || '');
+  const table = String(err?.table || err?.cause?.table || '');
+  const constraint = String(err?.constraint || err?.cause?.constraint || '');
+  const detail = String(err?.detail || err?.cause?.detail || '');
   const rawMessage = String(err?.message || err?.cause?.message || fallback);
 
   if (!hasDatabaseConfig() || rawMessage.includes('Database is not configured')) {
@@ -315,6 +343,14 @@ export function describeDbError(error: unknown, fallback: string): SafeDbError {
       code: 'DB_NOT_CONFIGURED',
       userMessage: 'Database is not configured on the server. Set DATABASE_URL in Render.',
       logMessage: 'Missing DATABASE_URL / SQL_* configuration',
+    };
+  }
+  if (code === '23502') {
+    return {
+      status: 500,
+      code,
+      userMessage: `Database not-null constraint violation (23502) on column "${column || 'unknown'}" (table: "${table || 'users'}").`,
+      logMessage: `[DB 23502] table=${table} column=${column} constraint=${constraint} detail=${detail} msg=${rawMessage}`,
     };
   }
   if (code === '23505') {
