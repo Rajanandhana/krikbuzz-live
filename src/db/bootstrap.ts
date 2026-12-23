@@ -2,6 +2,12 @@ import { pool, hasDatabaseConfig } from './index.ts';
 
 let schemaReady = false;
 let schemaPromise: Promise<void> | null = null;
+let userColumnsCache = new Set<string>();
+
+export function hasUserColumn(colName: string): boolean {
+  if (userColumnsCache.size === 0) return false;
+  return userColumnsCache.has(colName);
+}
 
 // Purely additive, non-destructive schema initialization (CREATE TABLE/INDEX IF NOT EXISTS).
 // Never drops, alters, or deletes existing data.
@@ -240,6 +246,7 @@ export async function ensureSchema(): Promise<void> {
           }
           set.add(row.column_name);
         }
+        userColumnsCache = colsByTable.get('users') ?? new Set<string>();
 
         const missingCols: Array<{ table: string; col: { name: string; ddl: string } }> = [];
         for (const [table, cols] of Object.entries(REQUIRED_COLUMNS)) {
@@ -253,6 +260,31 @@ export async function ensureSchema(): Promise<void> {
         }
 
         if (missingTables.length === 0 && missingCols.length === 0) {
+          // If legacy full_name exists on production Neon, safely ensure a default and backfill NULL/empty rows.
+          if (userColumnsCache.has('full_name')) {
+            try {
+              await client.query(`ALTER TABLE "users" ALTER COLUMN "full_name" SET DEFAULT ''`);
+            } catch (e) {
+              const code = extractPgCode(e);
+              if (code === '42501') {
+                console.warn('[db] Permission denied (42501) updating legacy full_name default. Runtime inserts will still populate full_name.');
+              } else {
+                console.warn('[db] Note on legacy full_name default:', (e as Error)?.message || e);
+              }
+            }
+            try {
+              await client.query(
+                `UPDATE "users" SET "full_name" = COALESCE(NULLIF("full_name", ''), NULLIF("name", ''), split_part("email", '@', 1), 'User') WHERE "full_name" IS NULL OR "full_name" = ''`,
+              );
+            } catch (e) {
+              const code = extractPgCode(e);
+              if (code === '42501') {
+                console.warn('[db] Permission denied (42501) backfilling legacy full_name rows. Runtime inserts will still populate full_name.');
+              } else {
+                console.warn('[db] Note on legacy full_name backfill:', (e as Error)?.message || e);
+              }
+            }
+          }
           schemaReady = true;
           return;
         }
@@ -261,32 +293,62 @@ export async function ensureSchema(): Promise<void> {
         if (missingTables.length > 0) {
           console.log('[db] Creating missing tables:', missingTables);
           for (const stmt of SCHEMA_STATEMENTS) {
-            await client.query(stmt);
+            try {
+              await client.query(stmt);
+            } catch (err: unknown) {
+              if (extractPgCode(err) === '42501') {
+                console.warn('[db] Permission denied (42501) to create table. Proceeding.');
+              } else {
+                throw err;
+              }
+            }
           }
         }
 
         for (const { table, col } of missingCols) {
           console.log(`[db] Adding missing column ${table}.${col.name}`);
-          await client.query(`ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS ${col.ddl}`);
-          if (table === 'users' && col.name === 'uid') {
-            await client.query(
-              `CREATE UNIQUE INDEX IF NOT EXISTS "users_uid_unique" ON "users" ("uid")`,
-            );
-          }
-          if (table === 'users' && col.name === 'email') {
-            await client.query(
-              `CREATE UNIQUE INDEX IF NOT EXISTS "users_email_unique" ON "users" ("email")`,
-            );
+          try {
+            await client.query(`ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS ${col.ddl}`);
+            if (table === 'users' && col.name === 'uid') {
+              await client.query(
+                `CREATE UNIQUE INDEX IF NOT EXISTS "users_uid_unique" ON "users" ("uid")`,
+              );
+            }
+            if (table === 'users' && col.name === 'email') {
+              await client.query(
+                `CREATE UNIQUE INDEX IF NOT EXISTS "users_email_unique" ON "users" ("email")`,
+              );
+            }
+            if (table === 'users') {
+              userColumnsCache.add(col.name);
+            }
+          } catch (err: unknown) {
+            if (extractPgCode(err) === '42501') {
+              console.warn(`[db] Permission denied (42501) on table ${table} column ${col.name}. Proceeding.`);
+            } else {
+              throw err;
+            }
           }
         }
 
-        // Non-destructively ensure defaults on existing columns to prevent 23502 NOT NULL violations
+        // Non-destructively ensure defaults and backfill existing columns to prevent 23502 NOT NULL violations
         try {
           await client.query(`ALTER TABLE "users" ALTER COLUMN "name" SET DEFAULT ''`);
           await client.query(`ALTER TABLE "users" ALTER COLUMN "role" SET DEFAULT 'fan'`);
           await client.query(`ALTER TABLE "users" ALTER COLUMN "created_at" SET DEFAULT now()`);
+          if (userColumnsCache.has('full_name')) {
+            await client.query(`ALTER TABLE "users" ALTER COLUMN "full_name" SET DEFAULT ''`);
+            await client.query(
+              `UPDATE "users" SET "full_name" = COALESCE(NULLIF("full_name", ''), NULLIF("name", ''), split_part("email", '@', 1), 'User') WHERE "full_name" IS NULL OR "full_name" = ''`,
+            );
+          }
         } catch (e) {
-          console.warn('[db] Note on setting users column defaults:', (e as Error)?.message || e);
+          const code = extractPgCode(e);
+          if (code === '42501') {
+            console.warn('[db] Permission denied (42501) to set column defaults. Proceeding with existing schema.');
+          } else {
+            console.warn('[db] Note on setting users column defaults:', (e as Error)?.message || e);
+          }
         }
 
         schemaReady = true;
@@ -330,12 +392,14 @@ export function describeDbError(error: unknown, fallback: string): SafeDbError {
       message?: string;
     };
   };
-  const code = String(err?.code || err?.cause?.code || 'UNKNOWN');
-  const column = String(err?.column || err?.cause?.column || '');
-  const table = String(err?.table || err?.cause?.table || '');
-  const constraint = String(err?.constraint || err?.cause?.constraint || '');
-  const detail = String(err?.detail || err?.cause?.detail || '');
-  const rawMessage = String(err?.message || err?.cause?.message || fallback);
+  // Drizzle ORM wraps pg errors inside err.cause; prefer cause fields so real PG diagnostics are never lost.
+  const cause = err?.cause;
+  const code = String(cause?.code || err?.code || 'UNKNOWN');
+  const column = String(cause?.column || err?.column || '');
+  const table = String(cause?.table || err?.table || '');
+  const constraint = String(cause?.constraint || err?.constraint || '');
+  const detail = String(cause?.detail || err?.detail || '');
+  const rawMessage = String(cause?.message || err?.message || fallback);
 
   if (!hasDatabaseConfig() || rawMessage.includes('Database is not configured')) {
     return {
@@ -358,7 +422,7 @@ export function describeDbError(error: unknown, fallback: string): SafeDbError {
       status: 409,
       code,
       userMessage: 'An account with this email already exists.',
-      logMessage: rawMessage,
+      logMessage: `[DB 23505] table=${table} constraint=${constraint} detail=${detail} msg=${rawMessage}`,
     };
   }
   if (code === '42P01') {

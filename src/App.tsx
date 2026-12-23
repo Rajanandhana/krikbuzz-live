@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ChevronRight,
@@ -11,8 +11,13 @@ import {
   Trophy,
   User as UserIcon,
 } from 'lucide-react';
-import { subscribeToAuthState, firebaseLogOut, handleRedirectResult } from './lib/firebase.ts';
-import { apiFetch, getMemoryToken, setSessionToken, getActiveBearerToken } from './lib/api.ts';
+import {
+  subscribeToAuthState,
+  firebaseLogOut,
+  handleRedirectResult,
+  initFirebaseAuth,
+} from './lib/firebase.ts';
+import { apiFetch, getMemoryToken, setSessionToken, getActiveBearerToken, ApiError } from './lib/api.ts';
 import { useMatchSocket, type ChatMessageItem, type LeaderboardRow } from './hooks/useMatchSocket.ts';
 import { ballBadgeLabel, type BallRecord } from './shared/cricket.ts';
 import { MediaImage } from './components/MediaImage.tsx';
@@ -83,53 +88,88 @@ export default function App() {
     }, 4200);
   }, []);
 
+  const syncingUidRef = useRef<string | null>(null);
+  const syncedUidRef = useRef<string | null>(null);
+
   // Robust session restoration on mount (redirect result, stored JWT, or Firebase auth state)
   useEffect(() => {
     let active = true;
-    async function restoreSession() {
+
+    async function syncFirebaseUserOnce(fbUser: import('firebase/auth').User, showWelcome: boolean) {
+      if (syncingUidRef.current === fbUser.uid || syncedUidRef.current === fbUser.uid) {
+        return;
+      }
+      syncingUidRef.current = fbUser.uid;
       try {
-        const redirectUser = await handleRedirectResult();
-        if (redirectUser) {
-          const token = await redirectUser.getIdToken();
-          setSessionToken(null);
-          const res = await apiFetch<{ user: AuthUser }>('/api/auth/firebase-sync', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          if (active) {
-            setUser(res.user);
+        const token = await fbUser.getIdToken();
+        setSessionToken(null);
+        const res = await apiFetch<{ user: AuthUser }>('/api/auth/firebase-sync', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        syncedUidRef.current = fbUser.uid;
+        if (active) {
+          setUser(res.user);
+          if (showWelcome) {
             pushToast('success', `Welcome, ${res.user.name}.`);
           }
-          return;
         }
+      } catch (err) {
+        if (active) {
+          const msg =
+            err instanceof ApiError
+              ? err.message
+              : 'Unable to sync Google account with the server.';
+          pushToast('error', msg);
+        }
+      } finally {
+        if (syncingUidRef.current === fbUser.uid) {
+          syncingUidRef.current = null;
+        }
+      }
+    }
 
-        const token = await getActiveBearerToken();
-        if (token) {
+    async function restoreSession() {
+      // Pre-warm Firebase Auth so Google sign-in clicks keep user gesture activation.
+      await initFirebaseAuth();
+
+      const redirectOutcome = await handleRedirectResult();
+      if (redirectOutcome.error) {
+        if (active) {
+          pushToast(
+            'error',
+            redirectOutcome.error.code === 'auth/unauthorized-domain'
+              ? `Domain "${window.location.hostname}" is not authorized in Firebase Console.`
+              : `${redirectOutcome.error.message} (${redirectOutcome.error.code})`,
+          );
+        }
+      }
+      if (redirectOutcome.user) {
+        await syncFirebaseUserOnce(redirectOutcome.user, true);
+        return;
+      }
+
+      const token = await getActiveBearerToken();
+      if (token) {
+        try {
           const res = await apiFetch<{ user: AuthUser }>('/api/auth/me', { requireAuth: true });
           if (active && res.user) {
             setUser(res.user);
           }
+        } catch {
+          setSessionToken(null);
         }
-      } catch {
-        setSessionToken(null);
       }
     }
     void restoreSession();
 
     const unsubscribe = subscribeToAuthState(async (fbUser) => {
-      if (fbUser && !getMemoryToken()) {
-        try {
-          const token = await fbUser.getIdToken();
-          const res = await apiFetch<{ user: AuthUser }>('/api/auth/firebase-sync', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          if (active) {
-            setUser(res.user);
-          }
-        } catch {
-          // User stays signed out if token cannot verify
-        }
+      if (!fbUser) {
+        syncedUidRef.current = null;
+        return;
+      }
+      if (!getMemoryToken()) {
+        await syncFirebaseUserOnce(fbUser, false);
       }
     });
 
@@ -353,6 +393,7 @@ export default function App() {
 
   const handleSignOut = async () => {
     setSessionToken(null);
+    syncedUidRef.current = null;
     await firebaseLogOut().catch(() => {});
     setUser(null);
     setMyPredictions([]);
@@ -1110,6 +1151,9 @@ export default function App() {
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={(authenticatedUser) => {
+          if (authenticatedUser.uid) {
+            syncedUidRef.current = authenticatedUser.uid;
+          }
           setUser(authenticatedUser);
           pushToast('success', `Welcome, ${authenticatedUser.name}.`);
           void loadPredictions(selectedMatchId);

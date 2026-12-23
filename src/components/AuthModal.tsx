@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Loader2, ShieldCheck } from 'lucide-react';
-import { signInWithGoogle } from '../lib/firebase.ts';
+import { initFirebaseAuth, signInWithGoogle } from '../lib/firebase.ts';
 import { apiFetch, setSessionToken, ApiError } from '../lib/api.ts';
 import type { AuthUser } from './types.ts';
 
@@ -18,6 +18,12 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
   const [busy, setBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      void initFirebaseAuth();
+    }
+  }, [open]);
 
   if (!open) return null;
 
@@ -50,20 +56,36 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
     setError(null);
     setGoogleBusy(true);
     try {
-      await signInWithGoogle();
-      // Browser will redirect to Google and return back to the application.
+      const outcome = await signInWithGoogle();
+      if (outcome.status === 'redirecting') {
+        // Browser is navigating to Google and will return via handleRedirectResult in App.tsx.
+        return;
+      }
+      const idToken = await outcome.user.getIdToken();
+      setSessionToken(null);
+      const res = await apiFetch<{ user: AuthUser }>('/api/auth/firebase-sync', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      onAuthenticated(res.user);
+      setGoogleBusy(false);
+      onClose();
     } catch (err: unknown) {
       setGoogleBusy(false);
       const code =
         typeof err === 'object' && err && 'code' in err
           ? String((err as { code: unknown }).code)
           : '';
-      if (code === 'auth/unauthorized-domain') {
+      if (code === 'auth/popup-closed-by-user') {
+        setError('Google sign-in window closed before finishing.');
+      } else if (code === 'auth/unauthorized-domain') {
         setError(
           `Domain "${window.location.hostname}" is not authorized in Firebase Console > Authentication > Authorized domains (${code}).`,
         );
+      } else if (err instanceof ApiError) {
+        setError(err.message);
       } else {
-        const msg = err instanceof Error ? err.message : 'Google sign-in redirect could not be started.';
+        const msg = err instanceof Error ? err.message : 'Google sign-in could not be completed.';
         setError(code ? `${msg} (${code})` : msg);
       }
     }

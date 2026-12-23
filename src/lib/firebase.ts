@@ -3,6 +3,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
   signOut,
@@ -17,6 +18,15 @@ export interface PublicFirebaseConfig {
   authDomain: string;
   storageBucket: string;
   messagingSenderId: string;
+}
+
+export type GoogleSignInOutcome =
+  | { status: 'signed_in'; user: User }
+  | { status: 'redirecting' };
+
+export interface RedirectResultOutcome {
+  user: User | null;
+  error: { code: string; message: string } | null;
 }
 
 const googleAuthProvider = new GoogleAuthProvider();
@@ -84,24 +94,56 @@ export function subscribeToAuthState(callback: (user: User | null) => void): () 
   };
 }
 
-export async function signInWithGoogle() {
+export async function signInWithGoogle(): Promise<GoogleSignInOutcome> {
   const authInstance = cachedAuth ?? (await initFirebaseAuth());
   if (!authInstance) {
     throw new Error(
       'Google Sign-In is not configured on the server. Set FIREBASE_API_KEY and Firebase project variables.',
     );
   }
-  return signInWithRedirect(authInstance, googleAuthProvider);
+  try {
+    const cred = await signInWithPopup(authInstance, googleAuthProvider);
+    return { status: 'signed_in', user: cred.user };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err && 'code' in err
+        ? String((err as { code: unknown }).code)
+        : '';
+    // Automatically fall back to redirect when popups are blocked by browser/iframe policies.
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      await signInWithRedirect(authInstance, googleAuthProvider);
+      return { status: 'redirecting' };
+    }
+    throw err;
+  }
 }
 
-export async function handleRedirectResult(): Promise<User | null> {
+export async function signInWithGoogleRedirect(): Promise<void> {
   const authInstance = cachedAuth ?? (await initFirebaseAuth());
-  if (!authInstance) return null;
+  if (!authInstance) {
+    throw new Error(
+      'Google Sign-In is not configured on the server. Set FIREBASE_API_KEY and Firebase project variables.',
+    );
+  }
+  await signInWithRedirect(authInstance, googleAuthProvider);
+}
+
+export async function handleRedirectResult(): Promise<RedirectResultOutcome> {
+  const authInstance = cachedAuth ?? (await initFirebaseAuth());
+  if (!authInstance) return { user: null, error: null };
   try {
     const res = await getRedirectResult(authInstance);
-    return res ? res.user : null;
-  } catch {
-    return null;
+    return { user: res ? res.user : null, error: null };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err && 'code' in err
+        ? String((err as { code: unknown }).code)
+        : 'auth/redirect-failed';
+    const message = err instanceof Error ? err.message : 'Google sign-in redirect failed.';
+    return { user: null, error: { code, message } };
   }
 }
 

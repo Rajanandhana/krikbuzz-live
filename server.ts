@@ -16,13 +16,15 @@ import {
   users,
 } from './src/db/schema.ts';
 import {
+  AccountConflictError,
   authenticateToken,
-  hashPassword,
+  createUserWithPassword,
   requireAdmin,
   requireAuth,
   resolveInitialRole,
   signAppToken,
   toPublicUser,
+  updateUserProfile,
   verifyPassword,
   type AuthRequest,
 } from './src/server/auth.ts';
@@ -200,17 +202,7 @@ async function createServer() {
 
       // Never trust role from request body; resolve strictly server-side.
       const role = resolveInitialRole(email);
-      const inserted = await db
-        .insert(users)
-        .values({
-          email,
-          name,
-          passwordHash: hashPassword(password),
-          role,
-        })
-        .returning();
-
-      const publicUser = toPublicUser(inserted[0]);
+      const publicUser = await createUserWithPassword({ email, name, password, role });
       const token = signAppToken({ id: publicUser.id, email: publicUser.email });
       res.status(201).json({ token, user: publicUser });
     } catch (error: unknown) {
@@ -271,6 +263,10 @@ async function createServer() {
       }
       res.json({ user });
     } catch (error: unknown) {
+      if (error instanceof AccountConflictError) {
+        res.status(error.status).json({ error: error.message });
+        return;
+      }
       const safe = describeDbError(error, 'Unable to sync Google account.');
       console.error('Firebase sync error:', { code: safe.code, message: safe.logMessage });
       res.status(safe.status).json({ error: safe.userMessage });
@@ -344,16 +340,12 @@ async function createServer() {
 
     const user = req.authUser!;
     try {
-      const updated = await db
-        .update(users)
-        .set({
-          name: parsed.data.name ?? user.name,
-          avatarUrl: parsed.data.avatarUrl !== undefined ? parsed.data.avatarUrl || null : user.avatarUrl,
-        })
-        .where(eq(users.id, user.id))
-        .returning();
-
-      res.json({ user: toPublicUser(updated[0]) });
+      const updatedUser = await updateUserProfile({
+        userId: user.id,
+        name: parsed.data.name ?? user.name,
+        avatarUrl: parsed.data.avatarUrl !== undefined ? parsed.data.avatarUrl || null : user.avatarUrl,
+      });
+      res.json({ user: updatedUser });
     } catch (error) {
       console.error('Profile update error:', error);
       res.status(500).json({ error: 'Failed to update profile.' });

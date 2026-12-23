@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import { ensureSchema, extractPgCode } from '../db/bootstrap.ts';
+import { db, pool } from '../db/index.ts';
+import { describeDbError, ensureSchema, extractPgCode, hasUserColumn } from '../db/bootstrap.ts';
 import { users } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 
@@ -26,8 +26,91 @@ export interface PublicUser {
   createdAt: Date;
 }
 
+export class AccountConflictError extends Error {
+  public readonly status = 409;
+  constructor(message: string) {
+    super(message);
+    this.name = 'AccountConflictError';
+  }
+}
+
 export interface AuthRequest extends Request {
   authUser?: PublicUser;
+}
+
+interface RawUserRow {
+  id: number;
+  uid: string | null;
+  email: string;
+  name: string;
+  password_hash: string | null;
+  role: string;
+  avatar_url: string | null;
+  created_at: Date;
+}
+
+const PUBLIC_USER_COLUMNS = `"id", "uid", "email", "name", "role", "avatar_url", "created_at"`;
+
+function mapRawPublicUser(row: RawUserRow): PublicUser {
+  return {
+    id: row.id,
+    uid: row.uid ?? null,
+    email: row.email,
+    name: row.name,
+    role: row.role === 'admin' ? 'admin' : 'fan',
+    avatarUrl: row.avatar_url ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+export async function createUserWithPassword(params: {
+  email: string;
+  name: string;
+  password: string;
+  role: 'admin' | 'fan';
+}): Promise<PublicUser> {
+  await ensureSchema();
+  const passwordHash = hashPassword(params.password);
+  const includeFullName = hasUserColumn('full_name');
+  const result = includeFullName
+    ? await pool.query<RawUserRow>(
+        `INSERT INTO "users" ("email", "name", "full_name", "password_hash", "role")
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING ${PUBLIC_USER_COLUMNS}`,
+        [params.email, params.name, params.name, passwordHash, params.role],
+      )
+    : await pool.query<RawUserRow>(
+        `INSERT INTO "users" ("email", "name", "password_hash", "role")
+         VALUES ($1, $2, $3, $4)
+         RETURNING ${PUBLIC_USER_COLUMNS}`,
+        [params.email, params.name, passwordHash, params.role],
+      );
+  return mapRawPublicUser(result.rows[0]);
+}
+
+export async function updateUserProfile(params: {
+  userId: number;
+  name: string;
+  avatarUrl: string | null;
+}): Promise<PublicUser> {
+  await ensureSchema();
+  const includeFullName = hasUserColumn('full_name');
+  const result = includeFullName
+    ? await pool.query<RawUserRow>(
+        `UPDATE "users"
+         SET "name" = $1, "full_name" = $2, "avatar_url" = $3
+         WHERE "id" = $4
+         RETURNING ${PUBLIC_USER_COLUMNS}`,
+        [params.name, params.name, params.avatarUrl, params.userId],
+      )
+    : await pool.query<RawUserRow>(
+        `UPDATE "users"
+         SET "name" = $1, "avatar_url" = $2
+         WHERE "id" = $3
+         RETURNING ${PUBLIC_USER_COLUMNS}`,
+        [params.name, params.avatarUrl, params.userId],
+      );
+  return mapRawPublicUser(result.rows[0]);
 }
 
 export function hashPassword(password: string): string {
@@ -139,6 +222,7 @@ export async function syncFirebaseUser(params: {
     'Cricket Fan';
 
   await ensureSchema();
+  const includeFullName = hasUserColumn('full_name');
 
   const maxRetries = 3;
   let attempt = 0;
@@ -157,21 +241,31 @@ export async function syncFirebaseUser(params: {
         const current = existingByUid[0];
         const nextRole =
           current.role === 'admin' || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'fan';
-        // If email changed in Google profile, update email safely; preserve name/avatar if already customized.
-        const updated = await db
-          .update(users)
-          .set({
-            email: cleanEmail,
-            name: current.name || displayName,
-            avatarUrl: params.picture ?? current.avatarUrl,
-            role: nextRole,
-          })
-          .where(eq(users.id, current.id))
-          .returning();
-        return toPublicUser(updated[0]);
+        const nextName = current.name || displayName;
+        const nextAvatar = params.picture ?? current.avatarUrl ?? null;
+        const updated = includeFullName
+          ? await pool.query<RawUserRow>(
+              `UPDATE "users"
+               SET "email" = $1,
+                   "name" = $2,
+                   "full_name" = COALESCE(NULLIF("full_name", ''), $3),
+                   "avatar_url" = $4,
+                   "role" = $5
+               WHERE "id" = $6
+               RETURNING ${PUBLIC_USER_COLUMNS}`,
+              [cleanEmail, nextName, nextName, nextAvatar, nextRole, current.id],
+            )
+          : await pool.query<RawUserRow>(
+              `UPDATE "users"
+               SET "email" = $1, "name" = $2, "avatar_url" = $3, "role" = $4
+               WHERE "id" = $5
+               RETURNING ${PUBLIC_USER_COLUMNS}`,
+              [cleanEmail, nextName, nextAvatar, nextRole, current.id],
+            );
+        return mapRawPublicUser(updated.rows[0]);
       }
 
-      // 2. Lookup by email address (handles linking existing password account to Google sign-in)
+      // 2. Lookup by email address (handles linking an unlinked password account to Google sign-in)
       const existingByEmail = await db
         .select()
         .from(users)
@@ -180,52 +274,76 @@ export async function syncFirebaseUser(params: {
 
       if (existingByEmail.length > 0) {
         const current = existingByEmail[0];
-        // SECURE ACCOUNT LINKING: Only attach Firebase UID if current.uid is null (unlinked password account)
-        // or already matches. If another UID is already bound, do NOT overwrite it (prevents account hijacking).
-        if (!current.uid || current.uid === params.uid) {
-          const nextRole =
-            current.role === 'admin' || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'fan';
-          const updated = await db
-            .update(users)
-            .set({
-              uid: params.uid,
-              name: current.name || displayName,
-              avatarUrl: params.picture ?? current.avatarUrl,
-              role: nextRole,
-            })
-            .where(eq(users.id, current.id))
-            .returning();
-          return toPublicUser(updated[0]);
+        // SECURITY: Only link if no Firebase UID is bound yet, or if it already matches this UID.
+        // Never overwrite or sign into an account owned by a different Firebase UID.
+        if (current.uid && current.uid !== params.uid) {
+          throw new AccountConflictError(
+            'An account with this email is already linked to a different Google account.',
+          );
         }
-        // If email already belongs to a different UID, fall through to insert with unique email handling
-        // or raise a conflict. To prevent collision, we create a distinct user or let upsert handle it.
+
+        const nextRole =
+          current.role === 'admin' || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'fan';
+        const nextName = current.name || displayName;
+        const nextAvatar = params.picture ?? current.avatarUrl ?? null;
+        const updated = includeFullName
+          ? await pool.query<RawUserRow>(
+              `UPDATE "users"
+               SET "uid" = $1,
+                   "name" = $2,
+                   "full_name" = COALESCE(NULLIF("full_name", ''), $3),
+                   "avatar_url" = $4,
+                   "role" = $5
+               WHERE "id" = $6 AND ("uid" IS NULL OR "uid" = $1)
+               RETURNING ${PUBLIC_USER_COLUMNS}`,
+              [params.uid, nextName, nextName, nextAvatar, nextRole, current.id],
+            )
+          : await pool.query<RawUserRow>(
+              `UPDATE "users"
+               SET "uid" = $1, "name" = $2, "avatar_url" = $3, "role" = $4
+               WHERE "id" = $5 AND ("uid" IS NULL OR "uid" = $1)
+               RETURNING ${PUBLIC_USER_COLUMNS}`,
+              [params.uid, nextName, nextAvatar, nextRole, current.id],
+            );
+
+        if (updated.rows.length > 0) {
+          return mapRawPublicUser(updated.rows[0]);
+        }
+        // Concurrent request bound a different UID; retry to resolve cleanly.
+        continue;
       }
 
-      // 3. Atomic Insert with onConflictDoUpdate on `users_uid_unique` (or `users_email_unique`)
-      // Neon / PostgreSQL unique indexes allow handling both concurrent inserts safely.
+      // 3. Atomic first-time insert with ON CONFLICT (uid) to resolve concurrent requests cleanly.
       const initialRole = resolveInitialRole(cleanEmail);
-      const inserted = await db
-        .insert(users)
-        .values({
-          uid: params.uid,
-          email: cleanEmail,
-          name: displayName,
-          avatarUrl: params.picture ?? null,
-          role: initialRole,
-        })
-        .onConflictDoUpdate({
-          target: users.uid,
-          set: {
-            email: cleanEmail,
-            ...(params.picture ? { avatarUrl: params.picture } : {}),
-          },
-        })
-        .returning();
+      const inserted = includeFullName
+        ? await pool.query<RawUserRow>(
+            `INSERT INTO "users" ("uid", "email", "name", "full_name", "avatar_url", "role")
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT ("uid") DO UPDATE SET
+               "email" = EXCLUDED."email",
+               "full_name" = COALESCE(NULLIF("users"."full_name", ''), EXCLUDED."full_name"),
+               "avatar_url" = COALESCE(EXCLUDED."avatar_url", "users"."avatar_url")
+             RETURNING ${PUBLIC_USER_COLUMNS}`,
+            [params.uid, cleanEmail, displayName, displayName, params.picture ?? null, initialRole],
+          )
+        : await pool.query<RawUserRow>(
+            `INSERT INTO "users" ("uid", "email", "name", "avatar_url", "role")
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT ("uid") DO UPDATE SET
+               "email" = EXCLUDED."email",
+               "avatar_url" = COALESCE(EXCLUDED."avatar_url", "users"."avatar_url")
+             RETURNING ${PUBLIC_USER_COLUMNS}`,
+            [params.uid, cleanEmail, displayName, params.picture ?? null, initialRole],
+          );
 
-      if (inserted && inserted.length > 0) {
-        return toPublicUser(inserted[0]);
+      if (inserted.rows.length > 0) {
+        return mapRawPublicUser(inserted.rows[0]);
       }
     } catch (error: unknown) {
+      if (error instanceof AccountConflictError) {
+        throw error;
+      }
+
       const code = extractPgCode(error);
       const isTransient =
         code === '40001' || // serialization_failure
@@ -235,13 +353,12 @@ export async function syncFirebaseUser(params: {
         code === '57P01';   // admin_shutdown
 
       if ((code === '23505' || isTransient) && attempt < maxRetries) {
-        // Exponential backoff with jitter before retry
         const delayMs = Math.min(1000 * Math.pow(2, attempt - 1), 4000) + Math.random() * 200;
         await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
 
-      // If unique violation occurred on final attempt, fetch existing record by UID or email
+      // On final unique violation, resolve ONLY if UID matches (or email account is unlinked).
       if (code === '23505') {
         const retryByUid = await db
           .select()
@@ -255,7 +372,14 @@ export async function syncFirebaseUser(params: {
           .from(users)
           .where(eq(users.email, cleanEmail))
           .limit(1);
-        if (retryByEmail.length > 0) return toPublicUser(retryByEmail[0]);
+        if (retryByEmail.length > 0) {
+          if (retryByEmail[0].uid && retryByEmail[0].uid !== params.uid) {
+            throw new AccountConflictError(
+              'An account with this email is already linked to a different Google account.',
+            );
+          }
+          return toPublicUser(retryByEmail[0]);
+        }
       }
 
       throw error;
@@ -335,8 +459,13 @@ export const requireAuth = async (
     req.authUser = user;
     next();
   } catch (error) {
-    console.error('Auth verification error:', error);
-    res.status(500).json({ error: 'Authentication service unavailable.' });
+    if (error instanceof AccountConflictError) {
+      res.status(error.status).json({ error: error.message });
+      return;
+    }
+    const safe = describeDbError(error, 'Authentication service unavailable.');
+    console.error('Auth verification error:', { code: safe.code, message: safe.logMessage });
+    res.status(safe.status).json({ error: safe.userMessage });
   }
 };
 

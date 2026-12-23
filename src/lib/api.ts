@@ -65,11 +65,13 @@ export async function apiFetch<T = unknown>(
     headers.set('Content-Type', 'application/json');
   }
 
-  const token = await getActiveBearerToken();
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  } else if (requireAuth) {
-    throw new ApiError('Please sign in to perform this action.', 401);
+  if (!headers.has('Authorization')) {
+    const token = await getActiveBearerToken();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    } else if (requireAuth) {
+      throw new ApiError('Please sign in to perform this action.', 401);
+    }
   }
 
   const response = await fetch(url, { ...init, headers });
